@@ -1,7 +1,9 @@
 'use client';
 
-import type { ReactNode } from 'react';
-import { LuChevronLeft, LuChevronRight, LuPause, LuPlay, LuX } from 'react-icons/lu';
+import { useState, type ReactNode } from 'react';
+import { LuChevronDown, LuChevronLeft, LuChevronRight, LuChevronUp, LuPause, LuPlay, LuX } from 'react-icons/lu';
+import { useDiagramWorkspace } from '@/context/DiagramWorkspaceContext';
+import DiagramDockPanel from './DiagramDock';
 import GlassCard from './GlassCard';
 import WorkspaceToolButton from './WorkspaceToolButton';
 
@@ -41,6 +43,8 @@ const SimulationPlayer = ({
     children,
     initialPosition,
 }: SimulationPlayerProps) => {
+    const { isCompact } = useDiagramWorkspace();
+    const [isCollapsed, setIsCollapsed] = useState(false);
     const atStart = currentStep <= 0;
     const atEnd = steps > 0 && currentStep >= steps - 1;
     const progressPct = steps > 0 ? ((currentStep + 1) / steps) * 100 : 0;
@@ -55,6 +59,72 @@ const SimulationPlayer = ({
 
     const formatInterval = (ms: number) =>
         ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1).replace('.0', '')} s`;
+
+    if (isCompact) {
+        return (
+            <DiagramDockPanel slot="simulation" className="flex flex-col gap-2 p-2">
+                <div className="flex items-center gap-2">
+                    <p className="ui-panel-text min-w-0 flex-1 px-1 text-xs leading-snug" aria-live="polite">
+                        {message ?? 'Simulação'}
+                    </p>
+                    <button
+                        type="button"
+                        onClick={() => setIsCollapsed(!isCollapsed)}
+                        aria-label={isCollapsed ? 'Expandir simulação' : 'Recolher simulação'}
+                        aria-expanded={!isCollapsed}
+                        className="ui-panel-text flex min-w-11 items-center justify-center rounded"
+                    >
+                        {isCollapsed ? <LuChevronUp className="workspace-icon" /> : <LuChevronDown className="workspace-icon" />}
+                    </button>
+                    {onClose && (
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            aria-label="Fechar simulação"
+                            className="ui-panel-text flex min-w-11 items-center justify-center rounded"
+                        >
+                            <LuX className="workspace-icon" />
+                        </button>
+                    )}
+                </div>
+
+                {!isCollapsed && children}
+
+                <div className="ui-menu-segmented h-1.5 shrink-0 overflow-hidden rounded-lg">
+                    <div
+                        className="h-full transition-all duration-300"
+                        style={{ width: `${progressPct}%`, background: 'var(--ui-menu-control-active-surface)' }}
+                    />
+                </div>
+
+                <div className="flex items-center gap-2">
+                    <WorkspaceToolButton ariaLabel="Passo anterior" disabled={atStart || isPlaying} onClick={onPrev} className="flex min-w-11 items-center justify-center">
+                        <LuChevronLeft className="workspace-icon" />
+                    </WorkspaceToolButton>
+                    <WorkspaceToolButton ariaLabel={isPlaying ? 'Pausar' : 'Reproduzir'} onClick={togglePlay} className="flex min-w-11 items-center justify-center">
+                        {isPlaying ? <LuPause className="workspace-icon" /> : <LuPlay className="workspace-icon" />}
+                    </WorkspaceToolButton>
+                    <WorkspaceToolButton ariaLabel="Próximo passo" disabled={atEnd || isPlaying} onClick={onNext} className="flex min-w-11 items-center justify-center">
+                        <LuChevronRight className="workspace-icon" />
+                    </WorkspaceToolButton>
+                    <span className="ui-menu-title-badge shrink-0 rounded-md px-2 py-0.5 text-xs font-semibold tabular-nums">
+                        {steps > 0 ? `${currentStep + 1} / ${steps}` : '—'}
+                    </span>
+                    <input
+                        type="range"
+                        min={MIN_INTERVAL_MS}
+                        max={MAX_INTERVAL_MS}
+                        step={STEP_INTERVAL_MS}
+                        value={intervalMs}
+                        onChange={(e) => onIntervalChange(Number(e.target.value))}
+                        className="slider min-w-0 flex-1"
+                        aria-label="Intervalo entre passos"
+                    />
+                    <span className="ui-panel-muted w-11 shrink-0 text-right text-xs tabular-nums">{formatInterval(intervalMs)}</span>
+                </div>
+            </DiagramDockPanel>
+        );
+    }
 
     return (
         <GlassCard

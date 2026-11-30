@@ -40,8 +40,7 @@ export default function AutomatonWorkspace({ projectId, initialSnapshot }: Autom
         viewportSize,
         viewOffset,
         zoom,
-        isPanModeActiveRef,
-        isPanningRef,
+        inputRefs,
     } = useDiagramWorkspace();
 
     const {
@@ -59,7 +58,7 @@ export default function AutomatonWorkspace({ projectId, initialSnapshot }: Autom
         state,
         dispatch,
         { viewOffset, zoom, viewportSize },
-        { isPanModeActiveRef, isPanningRef },
+        inputRefs,
     );
 
     useSimulationPlayer(state, dispatch);
@@ -232,6 +231,10 @@ export default function AutomatonWorkspace({ projectId, initialSnapshot }: Autom
                                     dispatch({ type: 'SET_SIMULATION_INPUT', value: event.target.value })
                                 }
                                 onKeyDown={(event) => event.stopPropagation()}
+                                autoCapitalize="none"
+                                autoCorrect="off"
+                                autoComplete="off"
+                                spellCheck={false}
                                 placeholder="ex: aab, 01λ, ab&#44;ba, …"
                                 className="ui-input rounded-lg px-2 py-1.5 text-sm w-full font-mono"
                                 aria-label="String de entrada para o autômato"

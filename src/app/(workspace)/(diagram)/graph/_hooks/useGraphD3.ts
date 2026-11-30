@@ -3,21 +3,20 @@ import type { RefObject } from 'react';
 import * as d3 from 'd3';
 import type { GraphState, GraphAction, GraphNode, GraphEdge } from '../_types/graph';
 import { isTypingTarget } from "@/utils/isTypingTarget";
+import type { DiagramInputRefs } from "@/context/DiagramWorkspaceContext";
+import { TOUCH_SLOP, createTapTracker, nextFreeId } from "@/utils/diagramTouch";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 const NODE_RADIUS = 22;
 const ARROW_LENGTH = 12;
 
-let _nodeCounter = 0;
-let _edgeCounter = 0;
-
-export function generateNodeId(): string {
-    return `n${++_nodeCounter}`;
+export function generateNodeId(existing: Record<string, unknown>): string {
+    return nextFreeId('n', existing);
 }
 
-export function generateEdgeId(): string {
-    return `e${++_edgeCounter}`;
+export function generateEdgeId(existing: Record<string, unknown>): string {
+    return nextFreeId('e', existing);
 }
 
 function snap(value: number, gridSize: number): number {
@@ -40,11 +39,12 @@ interface GraphViewportState {
     viewportSize: { width: number; height: number };
 }
 
-type DragPointerEvent = {
-    button: number;
-    x: number;
-    y: number;
-};
+type DragEvent = { x: number; y: number; sourceEvent: MouseEvent | TouchEvent };
+
+function clientPoint(event: MouseEvent | TouchEvent): { x: number; y: number } {
+    const source = 'touches' in event ? event.touches[0] ?? event.changedTouches[0] : event;
+    return { x: source.clientX, y: source.clientY };
+}
 
 function computeEdgePath(
     sx: number,
@@ -110,19 +110,14 @@ function computeEdgePath(
 
 // ── Main hook ──────────────────────────────────────────────────────────────────
 
-interface GraphD3Options {
-    isPanModeActiveRef: RefObject<boolean>;
-    isPanningRef: RefObject<boolean>;
-}
-
 export function useGraphD3(
     svgRef: RefObject<SVGSVGElement | null>,
     state: GraphState,
     dispatch: React.Dispatch<GraphAction>,
     viewport: GraphViewportState,
-    options: GraphD3Options,
+    inputRefs: DiagramInputRefs,
 ): void {
-    const { isPanModeActiveRef, isPanningRef } = options;
+    const { isPanModeActiveRef, isPanningRef, isMultiTouchRef, lastPointerTypeRef, toolRef, isCompactRef } = inputRefs;
 
     // Always-fresh refs to avoid stale closures in D3 callbacks
     const stateRef = useRef(state);
@@ -134,6 +129,8 @@ export function useGraphD3(
         dispatchRef.current = dispatch;
     });
 
+    const dragRef = useRef<any>(null); // eslint-disable-line @typescript-eslint/no-explicit-any -- d3 is untyped here
+    const tapRef = useRef(createTapTracker());
     const dragMovedRef = useRef(false);
     const dragPreviewRef = useRef<Record<string, { x: number; y: number }>>({});
 
@@ -175,6 +172,21 @@ export function useGraphD3(
             .style('display', 'none');
 
         // ── SVG-level pointer events ───────────────────────────────────────────
+        const addAt = (event: MouseEvent) => {
+            const [x, y] = d3.pointer(event, svgEl);
+            const s = stateRef.current;
+            const nx = s.snapToGrid ? snap(x, s.gridSize) : x;
+            const ny = s.snapToGrid ? snap(y, s.gridSize) : y;
+            // A double tap must not stack two elements on the same spot.
+            const isTaken = Object.values(s.nodes).some((item) => Math.hypot(item.x - nx, item.y - ny) < NODE_RADIUS);
+            if (isTaken && lastPointerTypeRef.current !== 'mouse') return;
+            const id = generateNodeId(s.nodes);
+            dispatchRef.current({
+                type: 'ADD_NODE',
+                node: { id, x: nx, y: ny, label: `V${id.slice(1)}` },
+            });
+        };
+
         svg.on('pointerup', (event: PointerEvent) => {
             if (event.button !== 0) return;
             if (isPanningRef.current) return;
@@ -189,22 +201,24 @@ export function useGraphD3(
                 dispatchRef.current({ type: 'SET_SELECTING_FOR', target: 'none' });
                 return;
             }
+            if (toolRef.current === 'add') {
+                addAt(event);
+                return;
+            }
+            if (event.pointerType !== 'mouse' && toolRef.current === 'select'
+                && tapRef.current('canvas', { x: event.clientX, y: event.clientY }, event.timeStamp)) {
+                addAt(event);
+                return;
+            }
             dispatchRef.current({ type: 'SELECT_NODE', id: null });
             dispatchRef.current({ type: 'SELECT_EDGE', id: null });
         });
 
         svg.on('dblclick', (event: MouseEvent) => {
+            if (lastPointerTypeRef.current !== 'mouse') return; // touch: see pointerup
             if ((event.target as Element).closest('.node-group, .edge-group')) return;
             event.preventDefault();
-            const [x, y] = d3.pointer(event, svgEl);
-            const s = stateRef.current;
-            const nx = s.snapToGrid ? snap(x, s.gridSize) : x;
-            const ny = s.snapToGrid ? snap(y, s.gridSize) : y;
-            const id = generateNodeId();
-            dispatchRef.current({
-                type: 'ADD_NODE',
-                node: { id, x: nx, y: ny, label: `V${id.slice(1)}` },
-            });
+            addAt(event);
         });
 
         svg.on('mousemove', (event: MouseEvent) => {
@@ -220,6 +234,72 @@ export function useGraphD3(
                 .attr('x2', mx)
                 .attr('y2', my);
         });
+
+        // ── Drag behaviour (created once: touch drags live in the behaviour itself,
+        // so replacing it on re-render would drop a drag in progress) ──────────
+        let dragOrigin = { x: 0, y: 0 };
+        dragRef.current = d3
+            .drag()
+            .filter((event: MouseEvent | TouchEvent) => {
+                if (isPanModeActiveRef.current) return false;
+                // Touch events have no `button`; a second finger means pinch, not drag.
+                return 'touches' in event ? event.touches.length === 1 : event.button === 0;
+            })
+            .clickDistance(6)
+            .subject((_: unknown, d: GraphNode) => ({ x: d.x, y: d.y }))
+            .on('start', function (this: SVGGElement, event: DragEvent) {
+                dragOrigin = clientPoint(event.sourceEvent);
+                dragMovedRef.current = false;
+                const datum = d3.select(this).datum() as GraphNode | undefined;
+                if (datum) {
+                    dragPreviewRef.current[datum.id] = { x: datum.x, y: datum.y };
+                }
+                d3.select(this).raise();
+            })
+            .on('drag', function (this: SVGGElement, event: DragEvent, d: GraphNode) {
+                if (isMultiTouchRef.current) return; // pinching: leave the node where it is
+                if (!dragMovedRef.current && 'touches' in event.sourceEvent) {
+                    const point = clientPoint(event.sourceEvent);
+                    if (Math.hypot(point.x - dragOrigin.x, point.y - dragOrigin.y) < TOUCH_SLOP) return;
+                }
+                dragMovedRef.current = true;
+                const s = stateRef.current;
+                const nx = s.snapToGrid ? snap(event.x, s.gridSize) : event.x;
+                const ny = s.snapToGrid ? snap(event.y, s.gridSize) : event.y;
+                dragPreviewRef.current[d.id] = { x: nx, y: ny };
+
+                d3.select(this).attr('transform', `translate(${nx},${ny})`);
+
+                // Build twin-pair set from current state for curve detection
+                const allEdges = Object.values(s.edges);
+                const pairKeys = new Set(allEdges.map((e) => `${e.source}>${e.target}`));
+                const isCurvedDrag = (e: GraphEdge) =>
+                    s.directed && pairKeys.has(`${e.target}>${e.source}`);
+
+                // Live-update connected edges without touching React state
+                svg.selectAll('g.edge-group').each(function (this: SVGGElement, ed: GraphEdge) {
+                    if (ed.source !== d.id && ed.target !== d.id) return;
+                    const sx2 = ed.source === d.id ? nx : (s.nodes[ed.source]?.x ?? 0);
+                    const sy2 = ed.source === d.id ? ny : (s.nodes[ed.source]?.y ?? 0);
+                    const tx2 = ed.target === d.id ? nx : (s.nodes[ed.target]?.x ?? 0);
+                    const ty2 = ed.target === d.id ? ny : (s.nodes[ed.target]?.y ?? 0);
+                    const ep = computeEdgePath(sx2, sy2, tx2, ty2, s.directed, isCurvedDrag(ed));
+                    if (!ep) return;
+                    const g = d3.select(this);
+                    g.select('.edge-hit-area').attr('d', ep.d);
+                    g.select('.edge-line').attr('d', ep.d);
+                    g.select('.edge-label').attr('x', ep.labelX).attr('y', ep.labelY);
+                });
+            })
+            .on('end', function (this: SVGGElement, _event: unknown, d: GraphNode) {
+                const preview = dragPreviewRef.current[d.id];
+                if (dragMovedRef.current && preview) {
+                    dispatchRef.current({ type: 'MOVE_NODE', id: d.id, x: preview.x, y: preview.y });
+                } else {
+                    delete dragPreviewRef.current[d.id];
+                }
+                dragMovedRef.current = false;
+            });
 
         // ── Keyboard shortcuts ─────────────────────────────────────────────────
         const onKeyDown = (e: KeyboardEvent) => {
@@ -292,63 +372,6 @@ export function useGraphD3(
             svg.select('.edge-preview').style('display', 'none');
         }
 
-        // ── Drag behaviour (created fresh each render so refs are captured) ────
-        const drag = d3
-            .drag()
-            .filter((event: PointerEvent) => event.button === 0 && !isPanModeActiveRef.current)
-            .clickDistance(6)
-            .subject((_: unknown, d: GraphNode) => ({ x: d.x, y: d.y }))
-            .on('start', function (this: SVGGElement) {
-                dragMovedRef.current = false;
-                const datum = d3.select(this).datum() as GraphNode | undefined;
-                if (datum) {
-                    dragPreviewRef.current[datum.id] = { x: datum.x, y: datum.y };
-                }
-                d3.select(this).raise();
-            })
-            .on('drag', function (this: SVGGElement, event: DragPointerEvent, d: GraphNode) {
-                dragMovedRef.current = true;
-                const s = stateRef.current;
-                const nx = s.snapToGrid ? snap(event.x, s.gridSize) : event.x;
-                const ny = s.snapToGrid ? snap(event.y, s.gridSize) : event.y;
-                dragPreviewRef.current[d.id] = { x: nx, y: ny };
-
-                d3.select(this).attr('transform', `translate(${nx},${ny})`);
-
-                // Build twin-pair set from current state for curve detection
-                const allEdges = Object.values(s.edges);
-                const pairKeys = new Set(allEdges.map((e) => `${e.source}>${e.target}`));
-                const isCurvedDrag = (e: GraphEdge) =>
-                    s.directed && pairKeys.has(`${e.target}>${e.source}`);
-
-                // Live-update connected edges without touching React state
-                svg.selectAll('g.edge-group').each(function (this: SVGGElement, ed: GraphEdge) {
-                    if (ed.source !== d.id && ed.target !== d.id) return;
-                    const sx2 = ed.source === d.id ? nx : (s.nodes[ed.source]?.x ?? 0);
-                    const sy2 = ed.source === d.id ? ny : (s.nodes[ed.source]?.y ?? 0);
-                    const tx2 = ed.target === d.id ? nx : (s.nodes[ed.target]?.x ?? 0);
-                    const ty2 = ed.target === d.id ? ny : (s.nodes[ed.target]?.y ?? 0);
-                    const ep = computeEdgePath(sx2, sy2, tx2, ty2, s.directed, isCurvedDrag(ed));
-                    if (!ep) return;
-                    const g = d3.select(this);
-                    g.select('.edge-hit-area').attr('d', ep.d);
-                    g.select('.edge-line').attr('d', ep.d);
-                    g.select('.edge-label').attr('x', ep.labelX).attr('y', ep.labelY);
-                });
-            })
-            .on('end', function (this: SVGGElement, event: DragPointerEvent, d: GraphNode) {
-                if (dragMovedRef.current) {
-                    const s = stateRef.current;
-                    const nx = s.snapToGrid ? snap(event.x, s.gridSize) : event.x;
-                    const ny = s.snapToGrid ? snap(event.y, s.gridSize) : event.y;
-                    dragPreviewRef.current[d.id] = { x: nx, y: ny };
-                    dispatchRef.current({ type: 'MOVE_NODE', id: d.id, x: nx, y: ny });
-                } else {
-                    delete dragPreviewRef.current[d.id];
-                }
-                dragMovedRef.current = false;
-            });
-
         // ── Edges ──────────────────────────────────────────────────────────────
 
         // Detect bidirectional pairs — both directions curve away from the center line
@@ -381,8 +404,15 @@ export function useGraphD3(
             if (stateRef.current.edgeSourceId) return;
             dispatchRef.current({ type: 'SELECT_EDGE', id: d.id });
         });
+        // Touch never produces `click` here (see the touchend listener in the layout).
+        edgeUpdate.on('pointerup', function (event: PointerEvent, d: GraphEdge) {
+            if (event.pointerType === 'mouse' || stateRef.current.edgeSourceId) return;
+            const isDoubleTap = tapRef.current(d.id, { x: event.clientX, y: event.clientY }, event.timeStamp);
+            dispatchRef.current({ type: isDoubleTap ? 'SET_EDITING_EDGE' : 'SELECT_EDGE', id: d.id });
+        });
         edgeUpdate.on('dblclick', function (event: MouseEvent, d: GraphEdge) {
             event.stopPropagation();
+            if (lastPointerTypeRef.current !== 'mouse') return; // touch: see pointerup
             dispatchRef.current({ type: 'SET_EDITING_EDGE', id: d.id });
         });
 
@@ -428,6 +458,11 @@ export function useGraphD3(
             .append('g')
             .attr('class', 'node-group');
 
+        nodeEnter.append('circle')
+            .attr('class', 'node-hit-area')
+            .attr('r', NODE_RADIUS + 10)
+            .attr('fill', 'none')
+            .attr('pointer-events', 'all');
         nodeEnter.append('circle').attr('class', 'node-circle').attr('r', NODE_RADIUS);
         nodeEnter.append('text')
             .attr('class', 'node-label')
@@ -440,8 +475,22 @@ export function useGraphD3(
 
         const nodeUpdate = nodeEnter.merge(nodeGroups);
 
+        const connectTo = (id: string) => {
+            const s = stateRef.current;
+            if (!s.edgeSourceId) {
+                dispatchRef.current({ type: 'START_EDGE_FROM', id });
+            } else if (s.edgeSourceId === id) {
+                dispatchRef.current({ type: 'CANCEL_EDGE' });
+            } else {
+                dispatchRef.current({
+                    type: 'ADD_EDGE',
+                    edge: { id: generateEdgeId(s.edges), source: s.edgeSourceId, target: id, weight: 1 },
+                });
+            }
+        };
+
         // Apply drag to all nodes
-        nodeUpdate.call(drag);
+        nodeUpdate.call(dragRef.current);
 
         // Event handlers on all nodes (re-attached each render; handlers use stateRef so always fresh)
         // Use pointerup instead of click: D3 v7 suppresses click events via capture-phase listener
@@ -460,30 +509,30 @@ export function useGraphD3(
                 dispatchRef.current({ type: 'SET_END_NODE', id: d.id });
                 return;
             }
+            if (toolRef.current === 'connect' || (s.edgeSourceId && event.pointerType !== 'mouse')) {
+                connectTo(d.id);
+                return;
+            }
             if (s.edgeSourceId) return;
+            if (event.pointerType !== 'mouse' && tapRef.current(d.id, { x: event.clientX, y: event.clientY }, event.timeStamp)) {
+                dispatchRef.current({ type: 'SET_EDITING_NODE', id: d.id });
+                return;
+            }
             dispatchRef.current({ type: 'SELECT_NODE', id: d.id });
         });
 
         nodeUpdate.on('dblclick', function (event: MouseEvent, d: GraphNode) {
             event.stopPropagation();
+            if (lastPointerTypeRef.current !== 'mouse') return; // touch: see pointerup
             dispatchRef.current({ type: 'SET_EDITING_NODE', id: d.id });
         });
 
         nodeUpdate.on('contextmenu', function (event: MouseEvent, d: GraphNode) {
             event.preventDefault();
             event.stopPropagation();
-            const s = stateRef.current;
-            if (!s.edgeSourceId) {
-                dispatchRef.current({ type: 'START_EDGE_FROM', id: d.id });
-            } else if (s.edgeSourceId === d.id) {
-                dispatchRef.current({ type: 'CANCEL_EDGE' });
-            } else {
-                const edgeId = generateEdgeId();
-                dispatchRef.current({
-                    type: 'ADD_EDGE',
-                    edge: { id: edgeId, source: s.edgeSourceId, target: d.id, weight: 1 },
-                });
-            }
+            // Compact layouts connect with the toolbar; holding a finger is for dragging.
+            if (isCompactRef.current && lastPointerTypeRef.current !== 'mouse') return;
+            connectTo(d.id);
         });
 
         // Update transforms
@@ -518,5 +567,5 @@ export function useGraphD3(
 
 
         nodeGroups.exit().remove();
-    }, [isPanModeActiveRef, state, svgRef, dragMovedRef, viewport]);
+    }, [isCompactRef, lastPointerTypeRef, state, svgRef, dragMovedRef, toolRef, viewport]);
 }

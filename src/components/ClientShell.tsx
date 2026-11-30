@@ -23,7 +23,7 @@ const ClientShell = ({
     const activeModule = graphicsModules.find((m) => m.id === activeModuleId) ?? graphicsModules[0];
 
     return (
-        <div className="h-screen overflow-hidden">
+        <div className="h-dvh overflow-hidden">
             <div className="flex h-full min-h-0">
                 <Sidebar
                     modules={graphicsModules}

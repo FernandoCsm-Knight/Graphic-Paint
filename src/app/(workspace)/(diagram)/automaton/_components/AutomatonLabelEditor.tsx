@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
+import DiagramEditorPopover from '@/components/DiagramEditorPopover';
+import { useDiagramWorkspace } from '@/context/DiagramWorkspaceContext';
 import { useAutomatonContext } from '../_context/AutomatonContext';
 import { useWorkspaceContext } from '@/context/WorkspaceContext';
 import { generateTransitionId } from '../_hooks/useAutomatonD3';
@@ -10,8 +12,12 @@ interface AutomatonLabelEditorProps {
     svgRef: RefObject<SVGSVGElement | null>;
 }
 
+/** Symbols are case sensitive: keep mobile keyboards from "fixing" them. */
+const TEXT_INPUT_PROPS = { autoCapitalize: 'none', autoCorrect: 'off', autoComplete: 'off', spellCheck: false } as const;
+
 const AutomatonLabelEditor = ({ svgRef }: AutomatonLabelEditorProps) => {
     const { state, dispatch } = useAutomatonContext();
+    const { isCompact } = useDiagramWorkspace();
     const { viewOffset, zoom } = useWorkspaceContext();
 
     const symbolRef = useRef<HTMLInputElement>(null);
@@ -181,7 +187,7 @@ const AutomatonLabelEditor = ({ svgRef }: AutomatonLabelEditorProps) => {
             }
         } else if (isNewTransition) {
             const symbol = symbolValue.trim() || 'λ';
-            const id = generateTransitionId();
+            const id = generateTransitionId(state.transitions);
             dispatch({
                 type: 'ADD_TRANSITION',
                 transition: {
@@ -240,14 +246,11 @@ const AutomatonLabelEditor = ({ svgRef }: AutomatonLabelEditorProps) => {
         if (e.key === 'Tab') { e.preventDefault(); commit(); }
     };
 
+    const inputWidth = isCompact ? 'flex-1' : 'w-28';
     const offsetY = showStackFields ? 88 : 56;
 
     return (
-        <div
-            className="fixed z-50 -translate-x-1/2"
-            style={{ left: position.x, top: position.y - offsetY }}
-        >
-            <div className="ui-floating-card rounded-xl p-2 flex flex-col gap-1.5 shadow-xl">
+        <DiagramEditorPopover position={position} offsetY={offsetY} onCommit={commit} onCancel={cancel}>
                 {/* Symbol field — always shown */}
                 <div className="flex items-center gap-2">
                     <input
@@ -256,10 +259,22 @@ const AutomatonLabelEditor = ({ svgRef }: AutomatonLabelEditorProps) => {
                         value={symbolValue}
                         onChange={(e) => setSymbolValue(e.target.value)}
                         onKeyDown={handleSymbolKeyDown}
-                        onBlur={() => { if (!showStackFields) commit(); }}
+                        onBlur={() => { if (!showStackFields && !isCompact) commit(); }}
                         placeholder={isTransitionEdit ? 'a, [a-z], λ, …' : 'Label'}
-                        className="ui-input rounded-lg px-2 py-1 text-sm w-28 min-w-0"
+                        className={`ui-input rounded-lg px-2 py-1 text-sm ${inputWidth} min-w-0`}
+                        {...TEXT_INPUT_PROPS}
                     />
+                    {isCompact && isTransitionEdit && (
+                        <button
+                            type="button"
+                            aria-label="Usar λ (vazio)"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setSymbolValue('λ')}
+                            className="ui-button min-w-11 rounded-lg font-mono text-base"
+                        >
+                            λ
+                        </button>
+                    )}
                     <span className="ui-panel-muted text-xs select-none">
                         {isTransitionEdit ? 'símbolo' : 'label'}
                     </span>
@@ -276,7 +291,8 @@ const AutomatonLabelEditor = ({ svgRef }: AutomatonLabelEditorProps) => {
                                 onChange={(e) => setPopValue(e.target.value)}
                                 onKeyDown={handlePopKeyDown}
                                 placeholder="λ"
-                                className="ui-input rounded-lg px-2 py-1 text-sm w-28 min-w-0 font-mono uppercase"
+                                className={`ui-input rounded-lg px-2 py-1 text-sm ${inputWidth} min-w-0 font-mono uppercase`}
+                        {...TEXT_INPUT_PROPS}
                             />
                             <span className="ui-panel-muted text-xs select-none">pop</span>
                         </div>
@@ -287,16 +303,16 @@ const AutomatonLabelEditor = ({ svgRef }: AutomatonLabelEditorProps) => {
                                 value={pushValue}
                                 onChange={(e) => setPushValue(e.target.value)}
                                 onKeyDown={handlePushKeyDown}
-                                onBlur={commit}
+                                onBlur={isCompact ? undefined : commit}
                                 placeholder="λ"
-                                className="ui-input rounded-lg px-2 py-1 text-sm w-28 min-w-0 font-mono uppercase"
+                                className={`ui-input rounded-lg px-2 py-1 text-sm ${inputWidth} min-w-0 font-mono uppercase`}
+                        {...TEXT_INPUT_PROPS}
                             />
                             <span className="ui-panel-muted text-xs select-none">push</span>
                         </div>
                     </>
                 )}
-            </div>
-        </div>
+        </DiagramEditorPopover>
     );
 };
 

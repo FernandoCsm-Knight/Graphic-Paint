@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
+import DiagramEditorPopover from '@/components/DiagramEditorPopover';
+import { useDiagramWorkspace } from '@/context/DiagramWorkspaceContext';
 import { useGraphContext } from '../_context/GraphContext';
 import { useWorkspaceContext } from '@/context/WorkspaceContext';
 
@@ -11,6 +13,7 @@ interface LabelEditorProps {
 
 const LabelEditor = ({ svgRef }: LabelEditorProps) => {
     const { state, dispatch } = useGraphContext();
+    const { isCompact } = useDiagramWorkspace();
     const { viewOffset, zoom } = useWorkspaceContext();
     const inputRef = useRef<HTMLInputElement>(null);
     const [value, setValue] = useState('');
@@ -40,15 +43,16 @@ const LabelEditor = ({ svgRef }: LabelEditorProps) => {
         return () => cancelAnimationFrame(frame);
     }, [editingNode, editingEdge]);
 
-    // Focus + select on open
+    // Focus + select on open (the input only exists once it has a position)
+    const isOpen = isEditing && position !== null;
     useEffect(() => {
-        if (isEditing) {
+        if (isOpen) {
             requestAnimationFrame(() => {
                 inputRef.current?.focus();
                 inputRef.current?.select();
             });
         }
-    }, [isEditing]);
+    }, [isOpen]);
 
     const edgeEndpoints = useMemo(() => {
         if (!editingEdge) return null;
@@ -140,11 +144,8 @@ const LabelEditor = ({ svgRef }: LabelEditorProps) => {
     };
 
     return (
-        <div
-            className="fixed z-50 -translate-x-1/2"
-            style={{ left: position.x, top: position.y - 56 }}
-        >
-            <div className="ui-floating-card rounded-xl p-2 flex items-center gap-2 shadow-xl">
+        <DiagramEditorPopover position={position} offsetY={56} onCommit={commit} onCancel={cancel}>
+            <div className="flex items-center gap-2">
                 <input
                     ref={inputRef}
                     type={editingEdge ? 'number' : 'text'}
@@ -156,15 +157,19 @@ const LabelEditor = ({ svgRef }: LabelEditorProps) => {
                         if (e.key === 'Enter') commit();
                         if (e.key === 'Escape') cancel();
                     }}
-                    onBlur={commit}
+                    onBlur={isCompact ? undefined : commit}
+                    enterKeyHint="done"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    spellCheck={false}
                     placeholder={editingEdge ? 'Peso' : 'Label'}
-                    className="ui-input rounded-lg px-2 py-1 text-sm w-28 min-w-0"
+                    className={`ui-input rounded-lg px-2 py-1 text-sm ${isCompact ? 'flex-1' : 'w-28'} min-w-0`}
                 />
                 <span className="ui-panel-muted text-xs select-none">
                     {editingEdge ? 'peso' : 'label'}
                 </span>
             </div>
-        </div>
+        </DiagramEditorPopover>
     );
 };
 

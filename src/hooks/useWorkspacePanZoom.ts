@@ -68,7 +68,7 @@ const useWorkspacePanZoom = ({
         worldSizeRef.current = worldSize;
     }, [worldSize]);
 
-    const maybeGrowWorld = useCallback((candidateOffset: Point) => {
+    const maybeGrowWorld = useCallback((candidateOffset: Point, zoomLevel: number = zoom) => {
         const { width: viewportWidth, height: viewportHeight } = getViewportSize();
         const currentWorldSize = worldSizeRef.current;
         if (viewportWidth <= 0 || viewportHeight <= 0 || !setWorldSize) {
@@ -78,10 +78,10 @@ const useWorkspacePanZoom = ({
         let nextWidth = currentWorldSize.width;
         let nextHeight = currentWorldSize.height;
 
-        if (candidateOffset.x < Math.min(0, viewportWidth - currentWorldSize.width * zoom)) {
+        if (candidateOffset.x < Math.min(0, viewportWidth - currentWorldSize.width * zoomLevel)) {
             nextWidth += growthStep;
         }
-        if (candidateOffset.y < Math.min(0, viewportHeight - currentWorldSize.height * zoom)) {
+        if (candidateOffset.y < Math.min(0, viewportHeight - currentWorldSize.height * zoomLevel)) {
             nextHeight += growthStep;
         }
 
@@ -218,7 +218,7 @@ const useWorkspacePanZoom = ({
         zoom,
     ]);
 
-    return { onPointerDown, onPointerMove, onPointerUp, handleWheel };
+    return { onPointerDown, onPointerMove, onPointerUp, handleWheel, growWorld: maybeGrowWorld };
 };
 
 export default useWorkspacePanZoom;

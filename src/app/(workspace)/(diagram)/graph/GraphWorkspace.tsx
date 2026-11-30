@@ -71,8 +71,8 @@ export default function GraphWorkspace({ projectId, initialSnapshot }: GraphWork
         viewportSize,
         viewOffset,
         zoom,
-        isPanModeActiveRef,
-        isPanningRef,
+        inputRefs,
+        isCompact,
     } = useDiagramWorkspace();
 
     const {
@@ -85,7 +85,7 @@ export default function GraphWorkspace({ projectId, initialSnapshot }: GraphWork
     const hydratedRef = useRef(false);
     const lastSavedPayloadRef = useRef<string | null>(null);
 
-    useGraphD3(svgRef, state, dispatch, { viewOffset, zoom, viewportSize }, { isPanModeActiveRef, isPanningRef });
+    useGraphD3(svgRef, state, dispatch, { viewOffset, zoom, viewportSize }, inputRefs);
     useAlgorithmPlayer(state, dispatch);
 
     const nodeList = useMemo(() => Object.values(state.nodes), [state.nodes]);
@@ -322,11 +322,11 @@ export default function GraphWorkspace({ projectId, initialSnapshot }: GraphWork
                                 </div>
                             )}
 
-                            {selectingFor !== 'none' && (
+                            {selectingFor !== 'none' && !isCompact && (
                                 <div className="ui-menu-title-badge rounded-lg px-3 py-1.5 text-xs text-center">
                                     {selectingFor === 'startNode'
-                                        ? 'Clique em um vértice para definir o início'
-                                        : 'Clique em um vértice para definir o fim'}
+                                        ? 'Escolha um vértice para definir o início'
+                                        : 'Escolha um vértice para definir o fim'}
                                 </div>
                             )}
                         </div>

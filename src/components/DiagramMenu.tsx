@@ -4,10 +4,12 @@ import { useState } from 'react';
 import { LuHand, LuDownload, LuGrid2X2, LuTrash2, LuCircleDot, LuPlay } from 'react-icons/lu';
 import GlassCard from './GlassCard';
 import WorkspaceToolButton from './WorkspaceToolButton';
+import CompactDiagramMenu, { type CompactMenuOptions } from './CompactDiagramMenu';
 import MenuTitleCard, { type MenuSegment } from './MenuTitleCard';
+import { useDiagramWorkspace } from '../context/DiagramWorkspaceContext';
 import { useWorkspaceContext } from '../context/WorkspaceContext';
 
-interface DiagramMenuProps {
+export interface DiagramMenuProps {
     title: string;
     subtitle: string;
     badge: string;
@@ -21,9 +23,11 @@ interface DiagramMenuProps {
     helpContent: React.ReactNode;
     hint?: React.ReactNode;
     extraContent?: React.ReactNode;
+    /** Phone/tablet version of the menu. */
+    compact: CompactMenuOptions;
 }
 
-const DiagramMenu = ({
+const FloatingDiagramMenu = ({
     title,
     subtitle,
     badge,
@@ -136,6 +140,11 @@ const DiagramMenu = ({
             </div>
         </GlassCard>
     );
+};
+
+const DiagramMenu = (props: DiagramMenuProps) => {
+    const { isCompact } = useDiagramWorkspace();
+    return isCompact ? <CompactDiagramMenu {...props} /> : <FloatingDiagramMenu {...props} />;
 };
 
 export default DiagramMenu;

@@ -1,5 +1,7 @@
 'use client';
 
+import { useDiagramWorkspace } from '@/context/DiagramWorkspaceContext';
+import DiagramDockPanel from './DiagramDock';
 import GlassCard from './GlassCard';
 
 export interface StackDisplayProps {
@@ -8,6 +10,27 @@ export interface StackDisplayProps {
 }
 
 const StackDisplay = ({ stack, initialPosition }: StackDisplayProps) => {
+    const { isCompact } = useDiagramWorkspace();
+
+    if (isCompact) {
+        return (
+            <DiagramDockPanel slot="stack" className="flex items-center gap-2 px-3 py-1.5">
+                <span className="ui-panel-muted shrink-0 text-xs">Pilha (topo →)</span>
+                <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto">
+                    {stack.length === 0 ? (
+                        <span className="ui-panel-muted text-xs">vazia ✓</span>
+                    ) : (
+                        stack.map((symbol, index) => (
+                            <div key={index} className={`stack-cell shrink-0${index === 0 ? ' stack-cell-top' : ''}`}>
+                                {symbol}
+                            </div>
+                        ))
+                    )}
+                </div>
+            </DiagramDockPanel>
+        );
+    }
+
     return (
         <GlassCard
             initial={initialPosition ?? (() => ({ x: Math.max(0, window.innerWidth - 620), y: 24 }))}

@@ -10,10 +10,10 @@ type MobileTopbarProps = {
 
 const MobileTopbar = ({ activeModuleName, onOpenSidebar }: MobileTopbarProps) => {
     return (
-        <div className="absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-3 p-4 lg:hidden">
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-3 p-4 lg:hidden">
             <RippleButton
                 controlId="mobile-open"
-                className="sidebar-toggle"
+                className="sidebar-toggle pointer-events-auto"
                 ariaLabel="Abrir menu lateral"
                 onClick={onOpenSidebar}
             >

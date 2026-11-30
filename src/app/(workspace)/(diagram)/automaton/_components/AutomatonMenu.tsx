@@ -1,8 +1,9 @@
 'use client';
 
-import { LuArrowRight, LuCircle } from 'react-icons/lu';
+import { LuArrowRight, LuCircle, LuPencil, LuTrash2 } from 'react-icons/lu';
 import DiagramMenu from '@/components/DiagramMenu';
 import WorkspaceToolButton from '@/components/WorkspaceToolButton';
+import { useDiagramWorkspace } from '@/context/DiagramWorkspaceContext';
 import { useAutomatonContext } from '../_context/AutomatonContext';
 
 const exportSvg = () => {
@@ -25,6 +26,7 @@ const AutomatonMenu = () => {
         transitions,
         snapToGrid,
         selectedStateId,
+        selectedTransitionId,
         transitionSourceId,
         pendingTransitionTargetId,
         showSimulation,
@@ -35,6 +37,19 @@ const AutomatonMenu = () => {
     const transitionCount = Object.keys(transitions).length;
     const selectedState = selectedStateId ? states[selectedStateId] : null;
     const isPendingTransition = transitionSourceId !== null && pendingTransitionTargetId !== null;
+
+    const { tool } = useDiagramWorkspace();
+    const selectedTransition = selectedTransitionId ? transitions[selectedTransitionId] : null;
+
+    const touchHint = transitionSourceId
+        ? `Toque no estado de destino (origem: ${states[transitionSourceId]?.label ?? '?'})`
+        : tool === 'connect'
+            ? 'Toque no estado de origem'
+            : tool === 'add'
+                ? 'Toque na tela para criar estados'
+                : stateCount === 0
+                    ? 'Escolha “Estado” para começar'
+                    : undefined;
 
     return (
         <DiagramMenu
@@ -68,6 +83,83 @@ const AutomatonMenu = () => {
                     </div>
                 ) : undefined
             }
+            compact={{
+                addLabel: 'Estado',
+                hint: isPendingTransition ? undefined : touchHint,
+                onToolChange: () => dispatch({ type: 'CANCEL_TRANSITION' }),
+                getPoints: () => Object.values(states),
+                selection: tool === 'connect' ? undefined : selectedState ? (
+                    <>
+                        <span className="ui-panel-text min-w-0 flex-1 truncate px-2 text-sm font-semibold">
+                            {selectedState.label}
+                        </span>
+                        <WorkspaceToolButton
+                            ariaLabel="Definir como inicial"
+                            stayActive
+                            active={selectedState.isInitial}
+                            onClick={() => dispatch({
+                                type: 'SET_INITIAL_STATE',
+                                id: selectedState.isInitial ? null : selectedState.id,
+                            })}
+                            className="flex items-center gap-1 px-2 text-xs font-semibold"
+                        >
+                            <LuArrowRight className="workspace-icon" /> Inicial
+                        </WorkspaceToolButton>
+                        <WorkspaceToolButton
+                            ariaLabel="Alternar estado final"
+                            stayActive
+                            active={selectedState.isFinal}
+                            onClick={() => dispatch({ type: 'TOGGLE_FINAL_STATE', id: selectedState.id })}
+                            className="flex items-center gap-1 px-2 text-xs font-semibold"
+                        >
+                            <LuCircle className="workspace-icon" /> Final
+                        </WorkspaceToolButton>
+                        <WorkspaceToolButton
+                            ariaLabel="Renomear estado"
+                            onClick={() => dispatch({ type: 'SET_EDITING_STATE', id: selectedState.id })}
+                            className="flex items-center px-3"
+                        >
+                            <LuPencil className="workspace-icon" />
+                        </WorkspaceToolButton>
+                        <WorkspaceToolButton
+                            ariaLabel="Excluir estado"
+                            onClick={() => dispatch({ type: 'DELETE_STATE', id: selectedState.id })}
+                            className="flex items-center px-3"
+                        >
+                            <LuTrash2 className="workspace-icon" />
+                        </WorkspaceToolButton>
+                    </>
+                ) : selectedTransition ? (
+                    <>
+                        <span className="ui-panel-text min-w-0 flex-1 truncate px-2 text-sm font-semibold">
+                            {states[selectedTransition.source]?.label} → {states[selectedTransition.target]?.label} ({selectedTransition.symbol})
+                        </span>
+                        <WorkspaceToolButton
+                            ariaLabel="Editar transição"
+                            onClick={() => dispatch({ type: 'SET_EDITING_TRANSITION', id: selectedTransition.id })}
+                            className="flex items-center gap-1.5 px-3 text-xs font-semibold"
+                        >
+                            <LuPencil className="workspace-icon" /> Símbolo
+                        </WorkspaceToolButton>
+                        <WorkspaceToolButton
+                            ariaLabel="Excluir transição"
+                            onClick={() => dispatch({ type: 'DELETE_TRANSITION', id: selectedTransition.id })}
+                            className="flex items-center px-3"
+                        >
+                            <LuTrash2 className="workspace-icon" />
+                        </WorkspaceToolButton>
+                    </>
+                ) : undefined,
+                help: (
+                    <>
+                        <span className="block">Estado: toque na tela para criar</span>
+                        <span className="block">Ligar: toque na origem e no destino (o mesmo estado cria um laço)</span>
+                        <span className="block">Mover: arraste um estado, ou a tela vazia</span>
+                        <span className="block">Dois dedos: zoom</span>
+                        <span className="block">Toque para selecionar, toque duplo para editar</span>
+                    </>
+                ),
+            }}
             helpContent={
                 <>
                     <span className="block">🖱 Duplo-clique → criar estado</span>

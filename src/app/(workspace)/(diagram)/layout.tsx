@@ -5,15 +5,24 @@ import type { PointerEvent, ReactNode } from 'react';
 import { useSelectedLayoutSegment } from 'next/navigation';
 import { useWorkspaceContext } from '@/context/WorkspaceContext';
 import {
+    type DiagramInputRefs,
+    type DiagramTool,
     type DiagramWorkspaceOptions,
 } from '@/context/DiagramWorkspaceContext';
 import {
     DiagramWorkspaceSurfaceProvider,
 } from '@/context/providers/DiagramWorkspaceProvider';
 import { useWorkspaceShell, type WorkspaceShellOptions } from '@/context/WorkspaceShellContext';
+import { useIsCompact } from '@/hooks/useIsCompact';
+import useTouchPanZoom from '@/hooks/useTouchPanZoom';
 import useWorkspacePanZoom from '@/hooks/useWorkspacePanZoom';
 import useWorkspaceViewport from '@/hooks/useWorkspaceViewport';
+import type { Point } from '@/types/geometry';
+import { computeFitView } from '@/utils/diagramTouch';
 import { STANDARD_GRID_SIZE } from '@/utils/workspaceGrid';
+
+const DRAGGABLE_SELECTOR = '.node-group, .state-group';
+const TOPBAR_HEIGHT = 76;
 
 type DiagramRouteLayoutProps = {
     children: ReactNode;
@@ -23,6 +32,14 @@ export default function DiagramRouteLayout({ children }: DiagramRouteLayoutProps
     const svgRef = useRef<SVGSVGElement>(null);
     const isPanModeActiveRef = useRef(false);
     const isPanningRef = useRef(false);
+    const isMultiTouchRef = useRef(false);
+    const lastPointerTypeRef = useRef('mouse');
+    const toolRef = useRef<DiagramTool>('select');
+    const isCompactRef = useRef(false);
+    const isCompact = useIsCompact();
+    const [selectedTool, setTool] = useState<DiagramTool>('select');
+    const tool: DiagramTool = isCompact ? selectedTool : 'select';
+    const [dockElement, setDockElement] = useState<HTMLDivElement | null>(null);
     const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
     const segment = useSelectedLayoutSegment();
 
@@ -35,6 +52,7 @@ export default function DiagramRouteLayout({ children }: DiagramRouteLayoutProps
         worldSize,
         setWorldSize,
         isPanModeActive,
+        setPanModeActive,
         setCanvasPanning,
     } = useWorkspaceContext();
 
@@ -63,7 +81,33 @@ export default function DiagramRouteLayout({ children }: DiagramRouteLayoutProps
 
     useEffect(() => {
         isPanModeActiveRef.current = isPanModeActive;
-    }, [isPanModeActive]);
+        toolRef.current = tool;
+        isCompactRef.current = isCompact;
+    }, [isCompact, isPanModeActive, tool]);
+
+    // Compact mode has no pan button (a finger on the canvas pans), so it must
+    // not inherit pan mode from another module or layout.
+    useEffect(() => {
+        if (isCompact) setPanModeActive(false);
+    }, [isCompact, setPanModeActive]);
+
+    // Panels open on pointerup, under the finger. Without this, the click the
+    // browser synthesizes after the touch would press a button of that panel.
+    useEffect(() => {
+        const svg = svgRef.current;
+        if (!svg) return;
+        const suppressGhostClick = (event: TouchEvent) => {
+            if (event.cancelable) event.preventDefault();
+        };
+        svg.addEventListener('touchend', suppressGhostClick, { capture: true, passive: false });
+        return () => svg.removeEventListener('touchend', suppressGhostClick, { capture: true });
+    }, []);
+
+    const [prevSegment, setPrevSegment] = useState(segment);
+    if (prevSegment !== segment) {
+        setPrevSegment(segment);
+        setTool('select');
+    }
 
     const getWorldSize = useCallback(() => worldSize, [worldSize]);
     const { getViewportSize, clampViewOffset, getMinAllowedZoom } = useWorkspaceViewport({
@@ -72,7 +116,7 @@ export default function DiagramRouteLayout({ children }: DiagramRouteLayoutProps
         getWorldSize,
     });
 
-    const { onPointerDown, onPointerMove, onPointerUp, handleWheel } = useWorkspacePanZoom({
+    const { onPointerDown, onPointerMove, onPointerUp, handleWheel, growWorld } = useWorkspacePanZoom({
         interactionRef: svgRef,
         containerRef,
         viewOffset,
@@ -90,6 +134,44 @@ export default function DiagramRouteLayout({ children }: DiagramRouteLayoutProps
         clampViewOffset,
         getMinAllowedZoom,
     });
+
+    const {
+        onPointerDown: onTouchDown,
+        onPointerMove: onTouchMove,
+        onPointerUp: onTouchUp,
+    } = useTouchPanZoom({
+        containerRef,
+        viewOffset,
+        setViewOffset,
+        zoom,
+        setZoom,
+        draggableSelector: DRAGGABLE_SELECTOR,
+        isPanModeActive,
+        isPanningRef,
+        isMultiTouchRef,
+        setCanvasPanning,
+        growWorld,
+        clampViewOffset,
+        getMinAllowedZoom,
+    });
+
+    const fitToPoints = useCallback((points: Point[]) => {
+        const viewport = getViewportSize();
+        const dock = dockElement?.getBoundingClientRect();
+        // In landscape the dock is a side column; otherwise it covers the bottom.
+        const isSideDock = dock !== undefined && dock.width < viewport.width * 0.8 && viewport.height <= 500;
+        const view = computeFitView(points, viewport, {
+            top: TOPBAR_HEIGHT,
+            left: 0,
+            right: isSideDock ? dock.width : 0,
+            bottom: dock && !isSideDock ? dock.height : 0,
+        }, getMinAllowedZoom());
+        if (!view) return;
+
+        const world = growWorld(view.offset, view.zoom);
+        setZoom(view.zoom);
+        setViewOffset(clampViewOffset(view.offset, undefined, undefined, world.width, world.height, view.zoom));
+    }, [clampViewOffset, dockElement, getMinAllowedZoom, getViewportSize, growWorld, setViewOffset, setZoom]);
 
     useEffect(() => {
         const container = containerRef.current;
@@ -147,22 +229,35 @@ export default function DiagramRouteLayout({ children }: DiagramRouteLayoutProps
             if (menuSelector && (event.target as HTMLElement).closest(menuSelector)) return;
             handleWheel(event);
         },
-        badge,
-    }), [badge, handleWheel, menuSelector]);
+        badge: isCompact ? undefined : badge,
+    }), [badge, handleWheel, isCompact, menuSelector]);
 
     useWorkspaceShell(shellOptions);
+
+    const inputRefs = useMemo<DiagramInputRefs>(() => ({
+        isPanModeActiveRef,
+        isPanningRef,
+        isMultiTouchRef,
+        lastPointerTypeRef,
+        toolRef,
+        isCompactRef,
+    }), []);
 
     const surface = useMemo(() => ({
         svgRef,
         viewportSize,
         viewOffset,
         zoom,
-        isPanModeActiveRef,
-        isPanningRef,
+        inputRefs,
+        isCompact,
+        tool,
+        setTool,
+        dockElement,
+        fitToPoints,
         onPointerDown,
         onPointerMove,
         onPointerUp,
-    }), [onPointerDown, onPointerMove, onPointerUp, viewOffset, viewportSize, zoom]);
+    }), [dockElement, fitToPoints, inputRefs, isCompact, onPointerDown, onPointerMove, onPointerUp, tool, viewOffset, viewportSize, zoom]);
 
     return (
         <DiagramWorkspaceSurfaceProvider value={surface}>
@@ -186,20 +281,28 @@ export default function DiagramRouteLayout({ children }: DiagramRouteLayoutProps
                         if (event.button === 1) event.preventDefault();
                     }}
                     onPointerDownCapture={(event: PointerEvent<SVGSVGElement>) => {
-                        if (onPointerDown(event)) event.stopPropagation();
+                        lastPointerTypeRef.current = event.pointerType;
+                        // Touch does not move focus here: close the keyboard explicitly.
+                        if (event.pointerType !== 'mouse' && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+                        const handle = event.pointerType === 'mouse' ? onPointerDown : onTouchDown;
+                        if (handle(event)) event.stopPropagation();
                     }}
                     onPointerMoveCapture={(event: PointerEvent<SVGSVGElement>) => {
-                        if (onPointerMove(event)) event.stopPropagation();
+                        const handle = event.pointerType === 'mouse' ? onPointerMove : onTouchMove;
+                        if (handle(event)) event.stopPropagation();
                     }}
                     onPointerUpCapture={(event: PointerEvent<SVGSVGElement>) => {
-                        if (onPointerUp(event)) event.stopPropagation();
+                        const handle = event.pointerType === 'mouse' ? onPointerUp : onTouchUp;
+                        if (handle(event)) event.stopPropagation();
                     }}
                     onPointerCancelCapture={(event: PointerEvent<SVGSVGElement>) => {
-                        if (onPointerUp(event)) event.stopPropagation();
+                        const handle = event.pointerType === 'mouse' ? onPointerUp : onTouchUp;
+                        if (handle(event)) event.stopPropagation();
                     }}
                 />
             </div>
             {children}
+            {isCompact && <div ref={setDockElement} data-graph-menu data-automaton-menu className="diagram-dock" />}
         </DiagramWorkspaceSurfaceProvider>
     );
 }

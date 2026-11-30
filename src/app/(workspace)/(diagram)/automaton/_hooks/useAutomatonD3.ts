@@ -8,6 +8,8 @@ import type {
     AutomatonTransition,
 } from '../_types/automaton';
 import { isTypingTarget } from "@/utils/isTypingTarget";
+import type { DiagramInputRefs } from "@/context/DiagramWorkspaceContext";
+import { TOUCH_SLOP, createTapTracker, nextFreeId } from "@/utils/diagramTouch";
 
 // ── Constants ──────────────────────────────────────────────────────────────────
 
@@ -17,15 +19,12 @@ const ARROW_LENGTH = 12;
 const INITIAL_ARROW_START = STATE_RADIUS + 34; // distance from center where incoming arrow starts
 const CURVE_OFFSET = 22; // perpendicular offset for curved transitions
 
-let _stateCounter = 0;
-let _transitionCounter = 0;
-
-export function generateStateId(): string {
-    return `s${++_stateCounter}`;
+export function generateStateId(existing: Record<string, unknown>): string {
+    return nextFreeId('s', existing);
 }
 
-export function generateTransitionId(): string {
-    return `t${++_transitionCounter}`;
+export function generateTransitionId(existing: Record<string, unknown>): string {
+    return nextFreeId('t', existing);
 }
 
 function snap(value: number, gridSize: number): number {
@@ -151,12 +150,12 @@ interface AutomatonViewportState {
     viewportSize: { width: number; height: number };
 }
 
-interface AutomatonD3Options {
-    isPanModeActiveRef: RefObject<boolean>;
-    isPanningRef: RefObject<boolean>;
-}
+type DragEvent = { x: number; y: number; sourceEvent: MouseEvent | TouchEvent };
 
-type DragPointerEvent = { button: number; x: number; y: number };
+function clientPoint(event: MouseEvent | TouchEvent): { x: number; y: number } {
+    const source = 'touches' in event ? event.touches[0] ?? event.changedTouches[0] : event;
+    return { x: source.clientX, y: source.clientY };
+}
 
 // ── Main hook ──────────────────────────────────────────────────────────────────
 
@@ -165,15 +164,17 @@ export function useAutomatonD3(
     state: AutomatonEditorState,
     dispatch: React.Dispatch<AutomatonAction>,
     viewport: AutomatonViewportState,
-    options: AutomatonD3Options,
+    inputRefs: DiagramInputRefs,
 ): void {
-    const { isPanModeActiveRef, isPanningRef } = options;
+    const { isPanModeActiveRef, isPanningRef, isMultiTouchRef, lastPointerTypeRef, toolRef, isCompactRef } = inputRefs;
 
     const stateRef = useRef(state);
     const dispatchRef = useRef(dispatch);
     useEffect(() => { stateRef.current = state; });
     useEffect(() => { dispatchRef.current = dispatch; });
 
+    const dragRef = useRef<any>(null); // eslint-disable-line @typescript-eslint/no-explicit-any -- d3 is untyped here
+    const tapRef = useRef(createTapTracker());
     const dragMovedRef = useRef(false);
     const dragPreviewRef = useRef<Record<string, { x: number; y: number }>>({});
 
@@ -213,28 +214,15 @@ export function useAutomatonD3(
             .style('display', 'none');
 
         // ── SVG-level pointer events ───────────────────────────────────────────
-        svg.on('pointerup', (event: PointerEvent) => {
-            if (event.button !== 0) return;
-            if (isPanningRef.current) return;
-            if ((event.target as Element).closest('.state-group, .transition-group')) return;
-            if (dragMovedRef.current) return;
-            const s = stateRef.current;
-            if (s.transitionSourceId) {
-                dispatchRef.current({ type: 'CANCEL_TRANSITION' });
-                return;
-            }
-            dispatchRef.current({ type: 'SELECT_STATE', id: null });
-            dispatchRef.current({ type: 'SELECT_TRANSITION', id: null });
-        });
-
-        svg.on('dblclick', (event: MouseEvent) => {
-            if ((event.target as Element).closest('.state-group, .transition-group')) return;
-            event.preventDefault();
+        const addAt = (event: MouseEvent) => {
             const [x, y] = d3.pointer(event, svgEl);
             const s = stateRef.current;
             const nx = s.snapToGrid ? snap(x, s.gridSize) : x;
             const ny = s.snapToGrid ? snap(y, s.gridSize) : y;
-            const id = generateStateId();
+            // A double tap must not stack two elements on the same spot.
+            const isTaken = Object.values(s.states).some((item) => Math.hypot(item.x - nx, item.y - ny) < STATE_RADIUS);
+            if (isTaken && lastPointerTypeRef.current !== 'mouse') return;
+            const id = generateStateId(s.states);
             const stateCount = Object.keys(s.states).length;
             dispatchRef.current({
                 type: 'ADD_STATE',
@@ -247,6 +235,36 @@ export function useAutomatonD3(
                     isFinal: false,
                 },
             });
+        };
+
+        svg.on('pointerup', (event: PointerEvent) => {
+            if (event.button !== 0) return;
+            if (isPanningRef.current) return;
+            if ((event.target as Element).closest('.state-group, .transition-group')) return;
+            if (dragMovedRef.current) return;
+            const s = stateRef.current;
+            if (s.transitionSourceId) {
+                dispatchRef.current({ type: 'CANCEL_TRANSITION' });
+                return;
+            }
+            if (toolRef.current === 'add') {
+                addAt(event);
+                return;
+            }
+            if (event.pointerType !== 'mouse' && toolRef.current === 'select'
+                && tapRef.current('canvas', { x: event.clientX, y: event.clientY }, event.timeStamp)) {
+                addAt(event);
+                return;
+            }
+            dispatchRef.current({ type: 'SELECT_STATE', id: null });
+            dispatchRef.current({ type: 'SELECT_TRANSITION', id: null });
+        });
+
+        svg.on('dblclick', (event: MouseEvent) => {
+            if (lastPointerTypeRef.current !== 'mouse') return; // touch: see pointerup
+            if ((event.target as Element).closest('.state-group, .transition-group')) return;
+            event.preventDefault();
+            addAt(event);
         });
 
         svg.on('mousemove', (event: MouseEvent) => {
@@ -262,6 +280,68 @@ export function useAutomatonD3(
                 .attr('x2', mx)
                 .attr('y2', my);
         });
+
+        // ── Drag behaviour (created once: touch drags live in the behaviour itself,
+        // so replacing it on re-render would drop a drag in progress) ──────────
+        let dragOrigin = { x: 0, y: 0 };
+        dragRef.current = d3
+            .drag()
+            .filter((event: MouseEvent | TouchEvent) => {
+                if (isPanModeActiveRef.current) return false;
+                // Touch events have no `button`; a second finger means pinch, not drag.
+                return 'touches' in event ? event.touches.length === 1 : event.button === 0;
+            })
+            .clickDistance(6)
+            .subject((_: unknown, d: AutomatonState) => ({ x: d.x, y: d.y }))
+            .on('start', function (this: SVGGElement, event: DragEvent) {
+                dragOrigin = clientPoint(event.sourceEvent);
+                dragMovedRef.current = false;
+                const datum = d3.select(this).datum() as AutomatonState | undefined;
+                if (datum) dragPreviewRef.current[datum.id] = { x: datum.x, y: datum.y };
+                d3.select(this).raise();
+            })
+            .on('drag', function (this: SVGGElement, event: DragEvent, d: AutomatonState) {
+                if (isMultiTouchRef.current) return; // pinching: leave the node where it is
+                if (!dragMovedRef.current && 'touches' in event.sourceEvent) {
+                    const point = clientPoint(event.sourceEvent);
+                    if (Math.hypot(point.x - dragOrigin.x, point.y - dragOrigin.y) < TOUCH_SLOP) return;
+                }
+                dragMovedRef.current = true;
+                const s = stateRef.current;
+                const nx = s.snapToGrid ? snap(event.x, s.gridSize) : event.x;
+                const ny = s.snapToGrid ? snap(event.y, s.gridSize) : event.y;
+                dragPreviewRef.current[d.id] = { x: nx, y: ny };
+                d3.select(this).attr('transform', `translate(${nx},${ny})`);
+
+                // Live-update connected transitions
+                const offsets = computeCurveOffsets(Object.values(stateRef.current.transitions));
+                svg.selectAll('g.transition-group').each(function (this: SVGGElement, td: AutomatonTransition) {
+                    if (td.source !== d.id && td.target !== d.id) return;
+                    const srcPos = td.source === d.id ? { x: nx, y: ny } : (dragPreviewRef.current[td.source] ?? s.states[td.source]);
+                    const tgtPos = td.target === d.id ? { x: nx, y: ny } : (dragPreviewRef.current[td.target] ?? s.states[td.target]);
+                    if (!srcPos || !tgtPos) return;
+                    const g = d3.select(this);
+                    let geo: TransitionGeometry | null;
+                    if (td.source === td.target) {
+                        geo = computeSelfLoopGeometry(nx, ny);
+                    } else {
+                        geo = computeTransitionGeometry(srcPos.x, srcPos.y, tgtPos.x, tgtPos.y, offsets.get(td.id) ?? 0);
+                    }
+                    if (!geo) return;
+                    g.select('.transition-hit-area').attr('d', geo.path);
+                    g.select('.transition-line').attr('d', geo.path);
+                    g.select('.transition-label').attr('x', geo.labelX).attr('y', geo.labelY);
+                });
+            })
+            .on('end', function (this: SVGGElement, _event: unknown, d: AutomatonState) {
+                const preview = dragPreviewRef.current[d.id];
+                if (dragMovedRef.current && preview) {
+                    dispatchRef.current({ type: 'MOVE_STATE', id: d.id, x: preview.x, y: preview.y });
+                } else {
+                    delete dragPreviewRef.current[d.id];
+                }
+                dragMovedRef.current = false;
+            });
 
         // ── Keyboard shortcuts ─────────────────────────────────────────────────
         const onKeyDown = (e: KeyboardEvent) => {
@@ -343,59 +423,6 @@ export function useAutomatonD3(
         // ── Curve offsets ──────────────────────────────────────────────────────
         const curveOffsets = computeCurveOffsets(transitionsArray);
 
-        // ── Drag behaviour ─────────────────────────────────────────────────────
-        const drag = d3
-            .drag()
-            .filter((event: PointerEvent) => event.button === 0 && !isPanModeActiveRef.current)
-            .clickDistance(6)
-            .subject((_: unknown, d: AutomatonState) => ({ x: d.x, y: d.y }))
-            .on('start', function (this: SVGGElement) {
-                dragMovedRef.current = false;
-                const datum = d3.select(this).datum() as AutomatonState | undefined;
-                if (datum) dragPreviewRef.current[datum.id] = { x: datum.x, y: datum.y };
-                d3.select(this).raise();
-            })
-            .on('drag', function (this: SVGGElement, event: DragPointerEvent, d: AutomatonState) {
-                dragMovedRef.current = true;
-                const s = stateRef.current;
-                const nx = s.snapToGrid ? snap(event.x, s.gridSize) : event.x;
-                const ny = s.snapToGrid ? snap(event.y, s.gridSize) : event.y;
-                dragPreviewRef.current[d.id] = { x: nx, y: ny };
-                d3.select(this).attr('transform', `translate(${nx},${ny})`);
-
-                // Live-update connected transitions
-                const offsets = computeCurveOffsets(Object.values(stateRef.current.transitions));
-                svg.selectAll('g.transition-group').each(function (this: SVGGElement, td: AutomatonTransition) {
-                    if (td.source !== d.id && td.target !== d.id) return;
-                    const srcPos = td.source === d.id ? { x: nx, y: ny } : getStatePosition(td.source);
-                    const tgtPos = td.target === d.id ? { x: nx, y: ny } : getStatePosition(td.target);
-                    if (!srcPos || !tgtPos) return;
-                    const g = d3.select(this);
-                    let geo: TransitionGeometry | null;
-                    if (td.source === td.target) {
-                        geo = computeSelfLoopGeometry(nx, ny);
-                    } else {
-                        geo = computeTransitionGeometry(srcPos.x, srcPos.y, tgtPos.x, tgtPos.y, offsets.get(td.id) ?? 0);
-                    }
-                    if (!geo) return;
-                    g.select('.transition-hit-area').attr('d', geo.path);
-                    g.select('.transition-line').attr('d', geo.path);
-                    g.select('.transition-label').attr('x', geo.labelX).attr('y', geo.labelY);
-                });
-            })
-            .on('end', function (this: SVGGElement, event: DragPointerEvent, d: AutomatonState) {
-                if (dragMovedRef.current) {
-                    const s = stateRef.current;
-                    const nx = s.snapToGrid ? snap(event.x, s.gridSize) : event.x;
-                    const ny = s.snapToGrid ? snap(event.y, s.gridSize) : event.y;
-                    dragPreviewRef.current[d.id] = { x: nx, y: ny };
-                    dispatchRef.current({ type: 'MOVE_STATE', id: d.id, x: nx, y: ny });
-                } else {
-                    delete dragPreviewRef.current[d.id];
-                }
-                dragMovedRef.current = false;
-            });
-
         // ── Transitions ────────────────────────────────────────────────────────
         const transitionsLayer = svg.select('.transitions-layer');
         const transitionGroups = transitionsLayer
@@ -422,9 +449,16 @@ export function useAutomatonD3(
             if (stateRef.current.transitionSourceId) return;
             dispatchRef.current({ type: 'SELECT_TRANSITION', id: d.id });
         });
+        // Touch never produces `click` here (see the touchend listener in the layout).
+        transitionUpdate.on('pointerup', function (event: PointerEvent, d: AutomatonTransition) {
+            if (event.pointerType === 'mouse' || stateRef.current.transitionSourceId) return;
+            const isDoubleTap = tapRef.current(d.id, { x: event.clientX, y: event.clientY }, event.timeStamp);
+            dispatchRef.current({ type: isDoubleTap ? 'SET_EDITING_TRANSITION' : 'SELECT_TRANSITION', id: d.id });
+        });
 
         transitionUpdate.on('dblclick', function (event: MouseEvent, d: AutomatonTransition) {
             event.stopPropagation();
+            if (lastPointerTypeRef.current !== 'mouse') return; // touch: see pointerup
             dispatchRef.current({ type: 'SET_EDITING_TRANSITION', id: d.id });
         });
 
@@ -467,6 +501,11 @@ export function useAutomatonD3(
 
         const stateEnter = stateGroups.enter().append('g').attr('class', 'state-group');
 
+        stateEnter.append('circle')
+            .attr('class', 'node-hit-area')
+            .attr('r', STATE_RADIUS + 10)
+            .attr('fill', 'none')
+            .attr('pointer-events', 'all');
         // Outer ring (only visible when isFinal)
         stateEnter.append('circle').attr('class', 'state-outer-ring').attr('r', OUTER_RING_RADIUS);
         // Main circle
@@ -489,18 +528,28 @@ export function useAutomatonD3(
 
         const stateUpdate = stateEnter.merge(stateGroups);
 
-        stateUpdate.call(drag);
+        const connectTo = (id: string) => {
+            if (!stateRef.current.transitionSourceId) {
+                dispatchRef.current({ type: 'START_TRANSITION_FROM', id });
+            } else {
+                dispatchRef.current({ type: 'SET_PENDING_TRANSITION_TARGET', id });
+            }
+        };
+
+        stateUpdate.call(dragRef.current);
 
         stateUpdate.on('pointerup', function (event: PointerEvent, d: AutomatonState) {
             if (event.button !== 0) return;
             event.stopPropagation();
             if (dragMovedRef.current) return;
             const s = stateRef.current;
-            if (s.transitionSourceId) {
-                if (s.transitionSourceId !== d.id || true) {
-                    // Allow self-loops (source === target)
-                    dispatchRef.current({ type: 'SET_PENDING_TRANSITION_TARGET', id: d.id });
-                }
+            // Self-loops are allowed (source === target)
+            if (s.transitionSourceId || toolRef.current === 'connect') {
+                connectTo(d.id);
+                return;
+            }
+            if (event.pointerType !== 'mouse' && tapRef.current(d.id, { x: event.clientX, y: event.clientY }, event.timeStamp)) {
+                dispatchRef.current({ type: 'SET_EDITING_STATE', id: d.id });
                 return;
             }
             dispatchRef.current({ type: 'SELECT_STATE', id: d.id });
@@ -508,18 +557,16 @@ export function useAutomatonD3(
 
         stateUpdate.on('dblclick', function (event: MouseEvent, d: AutomatonState) {
             event.stopPropagation();
+            if (lastPointerTypeRef.current !== 'mouse') return; // touch: see pointerup
             dispatchRef.current({ type: 'SET_EDITING_STATE', id: d.id });
         });
 
         stateUpdate.on('contextmenu', function (event: MouseEvent, d: AutomatonState) {
             event.preventDefault();
             event.stopPropagation();
-            const s = stateRef.current;
-            if (!s.transitionSourceId) {
-                dispatchRef.current({ type: 'START_TRANSITION_FROM', id: d.id });
-            } else {
-                dispatchRef.current({ type: 'SET_PENDING_TRANSITION_TARGET', id: d.id });
-            }
+            // Compact layouts connect with the toolbar; holding a finger is for dragging.
+            if (isCompactRef.current && lastPointerTypeRef.current !== 'mouse') return;
+            connectTo(d.id);
         });
 
         // Update transforms
@@ -554,5 +601,5 @@ export function useAutomatonD3(
         );
 
         stateGroups.exit().remove();
-    }, [isPanModeActiveRef, state, svgRef, dragMovedRef, viewport]);
+    }, [isCompactRef, lastPointerTypeRef, state, svgRef, dragMovedRef, toolRef, viewport]);
 }
